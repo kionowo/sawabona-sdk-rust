@@ -1,0 +1,122 @@
+name: ci
+
+# Two jobs, and the second is the one that matters for release.
+#
+# `test` builds the way a contributor does: the `sawabona` repository checked
+# out as a sibling, so the path override in Cargo.toml resolves and the kernel
+# is the local one.
+#
+# `publishable` builds the way a CONSUMER does. It packages the crate and then
+# builds the generated archive in a directory with NO sibling checkout, so the
+# `sawabona-proof` dependency can only be satisfied from crates.io. Without this
+# a registry install would be untested: a path-only dependency cannot be
+# published, and every local build hides that by resolving against the sibling.
+#
+# It therefore FAILS until `sawabona-proof` is published at the version this
+# manifest names. That is the intended order — the kernel is published first —
+# and until then it runs only when asked for (`publishable: true` on a manual
+# run), so a red job does not stand for a decision nobody has taken yet.
+
+# Manual only: run it with `gh workflow run ci.yml`. Both jobs check out the
+# `sawabona` repository beside this one, as a contributor does; the
+# conformance vectors are published there.
+on:
+  workflow_dispatch:
+    inputs:
+      publishable:
+        description: 'Also check the crate builds from crates.io alone (fails until sawabona-proof is published there)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[ci]')) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Minted for this job and expired an hour later, from a GitHub App
+      # (Contents read-only, installed on the organisation). Its two secrets
+      # are organisation-wide, so a repository stores nothing.
+      - name: A token that expires in an hour
+        id: token
+        uses: actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b # v2.1.4
+        with:
+          app-id: ${{ secrets.GUARD_APP_ID }}
+          private-key: ${{ secrets.GUARD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: sawabona-sdk-rust
+
+      # The kernel, at the canonical sibling path the override expects, read with
+      # the same short-lived credential the other cross-repo workflows use.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kionowo/sawabona
+          path: sawabona
+          token: ${{ steps.token.outputs.token }}
+
+
+      - name: Tests
+        working-directory: sawabona-sdk-rust
+        env:
+          SAWABONA_VECTORS: ${{ github.workspace }}/sawabona/tests/conformance/sawabona-sdk/vectors.json
+        run: cargo test --all-features
+
+      # What an air-gapped product builds: the verifiers, no HTTP client. A
+      # network crate reaching this build is the defect the feature exists for.
+      - name: Tests without the HTTP client
+        working-directory: sawabona-sdk-rust
+        run: |
+          cargo test --no-default-features
+          if cargo tree --no-default-features -e normal | grep -E '^[^a-z]*(reqwest|tokio|hyper|url) v'; then
+            echo "::error::a network crate is in the offline build"; exit 1
+          fi
+
+  publishable:
+    if: inputs.publishable == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Minted for this job and expired an hour later, from a GitHub App
+      # (Contents read-only, installed on the organisation). Its two secrets
+      # are organisation-wide, so a repository stores nothing.
+      - name: A token that expires in an hour
+        id: token
+        uses: actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b # v2.1.4
+        with:
+          app-id: ${{ secrets.GUARD_APP_ID }}
+          private-key: ${{ secrets.GUARD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: sawabona-sdk-rust
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kionowo/sawabona
+          path: sawabona
+          token: ${{ steps.token.outputs.token }}
+
+      - name: Package the crate
+        working-directory: sawabona-sdk-rust
+        run: cargo package --no-verify
+
+      # The archive is unpacked somewhere the sibling cannot be seen, so the
+      # kernel must come from crates.io or not at all. `cargo build --offline`
+      # is not used on purpose: the point is to exercise the real resolution.
+      - name: Build it the way a consumer would, with no sibling in reach
+        run: |
+          set -e
+          crate=$(ls sawabona-sdk-rust/target/package/*.crate)
+          echo "packaged: $crate"
+          mkdir -p /tmp/consumer && tar -xzf "$crate" -C /tmp/consumer
+          dir=$(ls -d /tmp/consumer/*/)
+          echo "building $dir with no sibling checkout"
+          cd "$dir" && cargo build --all-features

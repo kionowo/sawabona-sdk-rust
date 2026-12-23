@@ -1,0 +1,63 @@
+[package]
+name = "sawabona-sdk"
+version = "0.1.0"
+edition = "2021"
+# Measured, not guessed: the oldest toolchain that builds this crate with every
+# feature against Cargo.lock (the ICU crates under `url` need 1.88). The
+# crates.io workflow checks it again before any upload.
+rust-version = "1.88"
+description = "Client SDK for the Sawabona licensing engine: licence validation, signed entitlements, usage and offline tokens"
+license = "Apache-2.0"
+authors = ["Kionowo <support@sawabona.dev>"]
+repository = "https://github.com/kionowo/sawabona-sdk-rust"
+homepage = "https://sawabona.dev"
+documentation = "https://docs.sawabona.dev/SDKS/"
+readme = "README.md"
+keywords = ["licensing", "sdk", "sawabona", "validation"]
+categories = ["authentication", "web-programming"]
+# What the published crate carries: the library, its licence and notice, the
+# README and the changelog. The tests read fixtures from other repositories
+# and stay here, with the workflows.
+include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/NOTICE", "/README.md", "/CHANGELOG.md"]
+
+# Thin SDK: no sawabona-core, no sawabona-client, no sled, no DB.
+# The ONE exception is the dependency-light `sawabona-proof` kernel — the same
+# crate the server uses for the proof pipeline — so proofs are byte-identical by
+# construction rather than a hand-reimplementation kept in sync. The path is the
+# `sawabona` repository checked out beside this one; the `version` beside it is
+# what a consumer would resolve from crates.io. Without it this crate could not
+# be published at all — cargo refuses a path-only dependency. The kernel must be
+# published FIRST, at the version named here.
+[dependencies]
+sawabona-proof = { path = "../sawabona/sawabona-proof", version = "0.1.0" }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false, optional = true }
+# The URL parser reqwest itself uses, so the host this SDK checks is the host
+# reqwest connects to. Hand-splitting on "://", "/?#" and ":" reads the wrong
+# half of a URL carrying user information.
+url = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+# Verify-only Ed25519 for the signed entitlement envelope — same curve the
+# engine signs with (catalog snapshots / offline tokens / entitlements).
+# 3.x: 2.x pins curve25519-dalek 4, whose AVX-512 backend miscomputes scalar
+# multiplications (RUSTSEC-2026-0620, fixed in curve25519-dalek 5.1 only).
+ed25519-dalek = "3"
+hostname = { version = "0.4", optional = true }
+thiserror = "2"
+tokio = { version = "1", features = ["time"], optional = true }
+zeroize = { version = "1", features = ["derive"], optional = true }
+# Idempotency keys for usage events: random, so two events never share one.
+uuid = { version = "1", features = ["v4"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6"
+
+[features]
+default = ["online"]
+# The HTTP client: `LicenseClient`, validation, usage. Without it the crate is
+# the verifiers alone (`verify_offline_token`, `verify_entitlement`), and
+# nothing that can open a connection is compiled — what an air-gapped product
+# depends on with `default-features = false`.
+online = ["dep:reqwest", "dep:url", "dep:hostname", "dep:tokio", "dep:uuid", "dep:zeroize"]

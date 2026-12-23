@@ -1,0 +1,137 @@
+name: Publish to crates.io
+
+# Manual only: nothing else may publish an immutable crates.io version.
+#
+# **A publish is permanent.** crates.io never lets a version be replaced,
+# overwritten or deleted; `cargo yank` only stops NEW dependents from selecting
+# it, and the file stays downloadable forever. So this workflow verifies before
+# it uploads, and the dry run is the default way to use it.
+#
+# **The kernel goes first.** `sawabona-sdk` depends on `sawabona-proof` (a path
+# for development, a version for consumers). Until that version is on
+# crates.io a real publish cannot resolve, and this workflow refuses it. The dry
+# run then verifies the package against the kernel checked out beside it, and
+# says so in a warning: everything about this crate is checked, except the one
+# thing only the kernel's own publication can settle.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'True only validates the package. False publishes permanently to crates.io.'
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Minted for this job and expired an hour later, from a GitHub App; it
+      # reads the engine repository, nothing else.
+      - name: A token that expires in an hour
+        id: token
+        uses: actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b # v2.1.4
+        with:
+          app-id: ${{ secrets.GUARD_APP_ID }}
+          private-key: ${{ secrets.GUARD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: sawabona
+          permission-contents: read
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: sawabona-sdk-rust
+          persist-credentials: false
+
+      # The kernel, at the sibling path Cargo.toml names.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kionowo/sawabona
+          path: sawabona
+          token: ${{ steps.token.outputs.token }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+
+      # The version, and that it is not already taken: a second upload of one
+      # version is refused by crates.io, after everything else has run.
+      - name: The version to publish, not yet on crates.io
+        id: version
+        working-directory: sawabona-sdk-rust
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c "import json,sys; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='sawabona-sdk'))")
+          kernel=$(sed -n 's/^sawabona-proof = .*version = "\([^"]*\)".*/\1/p' Cargo.toml)
+          echo "sawabona-sdk $version, needs sawabona-proof $kernel"
+          index() { curl -fsS -A "kionowo-publish (support@sawabona.dev)" "https://index.crates.io/sa/wa/$1" 2>/dev/null || true; }
+          if index sawabona-sdk | grep -q "\"vers\":\"$version\""; then
+            echo "::error::sawabona-sdk $version is already on crates.io"; exit 1; fi
+          if index sawabona-proof | grep -q "\"vers\":\"$kernel\""; then
+            echo "kernel_published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "kernel_published=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::sawabona-proof $kernel is not on crates.io: a real publish is refused until it is"
+          fi
+
+      # What the licence declares must be what the package carries, and nothing
+      # of this repository's own tooling goes with it.
+      - name: The package carries its licence, notice and README, and no tests
+        working-directory: sawabona-sdk-rust
+        run: |
+          set -euo pipefail
+          files=$(cargo package --list --locked)
+          echo "$files"
+          for required in LICENSE NOTICE README.md Cargo.lock; do
+            echo "$files" | grep -qx "$required" \
+              || { echo "::error::the crate would publish without $required"; exit 1; }
+          done
+          if echo "$files" | grep -E '^(tests|\.github)/'; then
+            echo "::error::the crate would publish repository tooling"; exit 1; fi
+
+      # rust-version is a promise to every consumer; it is checked, not assumed.
+      - name: rust-version holds
+        working-directory: sawabona-sdk-rust
+        run: |
+          set -euo pipefail
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" check --locked --all-features
+          cargo +"$msrv" check --locked --no-default-features
+
+      - name: Package and verify (dry run)
+        if: ${{ inputs.dry_run }}
+        working-directory: sawabona-sdk-rust
+        env:
+          KERNEL_PUBLISHED: ${{ steps.version.outputs.kernel_published }}
+        run: |
+          set -euo pipefail
+          if [ "$KERNEL_PUBLISHED" = true ]; then
+            cargo publish --locked --dry-run
+          else
+            echo "::warning::verified against the sibling sawabona-proof, not crates.io"
+            cargo publish --locked --dry-run \
+              --config 'patch.crates-io.sawabona-proof.path="../sawabona/sawabona-proof"'
+          fi
+
+      - name: Publish sawabona-sdk
+        if: ${{ !inputs.dry_run }}
+        working-directory: sawabona-sdk-rust
+        env:
+          KERNEL_PUBLISHED: ${{ steps.version.outputs.kernel_published }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ "$KERNEL_PUBLISHED" = true ] || {
+            echo "::error::publish sawabona-proof to crates.io first"; exit 1; }
+          cargo publish --locked
