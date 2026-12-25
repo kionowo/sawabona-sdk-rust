@@ -1,9 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
-Not released yet, and not on crates.io: depend on a checkout of this
-repository beside the `sawabona` repository (see the README).
+The first release, on crates.io as `sawabona-sdk`.
 
 - **Licence validation** (`LicenseClient`, `LicenseClient::builder`): the
   geometric-proof challenge, computed by the shared `sawabona-proof` kernel,

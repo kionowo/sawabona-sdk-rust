@@ -10,28 +10,23 @@ depends on nothing else of the engine.
 
 ## Installation
 
-Not on crates.io yet. Depend on a checkout, cloned beside the engine:
-`Cargo.toml` takes the proof kernel from `../sawabona/sawabona-proof`, and
-cargo stops if that path is missing.
-
-```sh
-git clone https://github.com/kionowo/sawabona.git
-git clone https://github.com/kionowo/sawabona-sdk-rust.git
-```
-
 ```toml
 [dependencies]
-sawabona-sdk = { path = "../sawabona-sdk-rust" }
+sawabona-sdk = "0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 For a product that only reads offline tokens, build without the HTTP client:
 
 ```toml
-sawabona-sdk = { path = "../sawabona-sdk-rust", default-features = false }
+sawabona-sdk = { version = "0.1", default-features = false }
 ```
 
-**Minimum Rust version:** 1.88.
+The proof kernel comes with it, as the `sawabona-proof` crate. To work from a
+checkout instead, clone this repository beside the engine's: the checkout takes
+the kernel from `../sawabona/sawabona-proof`.
+
+**Minimum Rust version:** 1.89.
 
 **To work on the SDK itself:** `cd sawabona-sdk-rust && cargo test`.
 

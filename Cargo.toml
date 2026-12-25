@@ -3,9 +3,9 @@ name = "sawabona-sdk"
 version = "0.1.0"
 edition = "2021"
 # Measured, not guessed: the oldest toolchain that builds this crate with every
-# feature against Cargo.lock (the ICU crates under `url` need 1.88). The
+# feature against Cargo.lock (nalgebra 0.35, under the proof kernel, needs 1.89). The
 # crates.io workflow checks it again before any upload.
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Client SDK for the Sawabona licensing engine: licence validation, signed entitlements, usage and offline tokens"
 license = "Apache-2.0"
 authors = ["Kionowo <support@sawabona.dev>"]
