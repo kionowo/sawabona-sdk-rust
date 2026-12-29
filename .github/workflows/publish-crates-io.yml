@@ -13,6 +13,10 @@ name: Publish to crates.io
 # run then verifies the package against the kernel checked out beside it, and
 # says so in a warning: everything about this crate is checked, except the one
 # thing only the kernel's own publication can settle.
+#
+# **A real publish runs on the version's tag**, so the code of every published
+# version can be found again:
+#   gh workflow run publish-crates-io.yml --ref vX.Y.Z -f dry_run=false
 on:
   workflow_dispatch:
     inputs:
@@ -36,6 +40,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: A real publish runs on a tag
+        if: ${{ !inputs.dry_run && github.ref_type != 'tag' }}
+        run: |
+          echo "::error::publish from the version's tag (--ref vX.Y.Z), not from $GITHUB_REF"
+          exit 1
+
       # Minted for this job and expired an hour later, from a GitHub App; it
       # reads the engine repository, nothing else.
       - name: A token that expires in an hour
@@ -52,6 +62,7 @@ jobs:
         with:
           path: sawabona-sdk-rust
           persist-credentials: false
+          fetch-depth: 0 # main, to check the tag is on it
 
       # The kernel, at the sibling path Cargo.toml names.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,6 +73,18 @@ jobs:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+
+      - name: The tag is the version, on main
+        if: ${{ github.ref_type == 'tag' }}
+        working-directory: sawabona-sdk-rust
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c "import json,sys; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='sawabona-sdk'))")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, the crate is $version"; exit 1; fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; fi
 
       # The version, and that it is not already taken: a second upload of one
       # version is refused by crates.io, after everything else has run.

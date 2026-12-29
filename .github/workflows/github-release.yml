@@ -1,0 +1,48 @@
+name: GitHub release
+
+# A pushed `vX.Y.Z` tag gets its GitHub release, with the notes written in
+# docs/RELEASE-NOTES-X.Y.Z.md. It publishes nothing to crates.io: that is
+# publish-crates-io.yml, run by hand on the same tag.
+#
+# The manual run is for a tag that has no release yet. It reads the notes from
+# the branch it runs on: v0.1.0 was tagged before its notes were a file here.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'An existing tag, vX.Y.Z'
+        required: true
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # creates the release
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create it from the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="docs/RELEASE-NOTES-${TAG#v}.md"
+          if [ ! -f "$notes" ]; then
+            echo "::error::$TAG has no $notes"; exit 1; fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "sawabona-sdk ${TAG#v}" --notes-file "$notes"
